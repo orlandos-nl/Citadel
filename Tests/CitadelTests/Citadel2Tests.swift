@@ -4,7 +4,7 @@ import NIO
 import XCTest
 import Logging
 import Citadel
-import NIOSSH
+@preconcurrency import NIOSSH
 
 final class Citadel2Tests: XCTestCase {
     func withDisconnectTest(perform: (SSHServer, SSHClient) async throws -> ()) async throws {

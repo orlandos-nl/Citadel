@@ -1,7 +1,7 @@
 @testable import Citadel
 import Crypto
 import NIO
-import NIOSSH
+@preconcurrency import NIOSSH
 import XCTest
 
 final class AuthDelegate: NIOSSHServerUserAuthenticationDelegate {

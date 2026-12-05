@@ -56,12 +56,13 @@ extension SSHAlgorithms.Modification<(NIOSSHPublicKeyProtocol.Type, NIOSSHSignat
     }
 }
 
-public struct SSHAlgorithms: Sendable {
+// These modifications store only algorithm metatypes, never algorithm instances.
+public struct SSHAlgorithms: @unchecked Sendable {
     /// Represents a modification to a list of items.
     ///
     /// - replace: Replaces the existing list of items with the given list of items.
     /// - add: Adds the given list of items to the list of items.
-    public enum Modification<T: Sendable>: Sendable {
+    public enum Modification<T> {
         case replace(with: [T])
         case add([T])
     }
@@ -107,6 +108,8 @@ public struct SSHAlgorithms: Sendable {
         return algorithms
     }()
 }
+
+extension SSHAlgorithms.Modification: Sendable where T: Sendable {}
 
 /// Represents an SSH connection.
 public final class SSHClient {
@@ -179,11 +182,9 @@ public final class SSHClient {
             settings: settings
         ).get()
         
-        let sshHandler = try await channel.pipeline.handler(type: NIOSSHHandler.self).get()
-        let handshakeHandler = try await channel.pipeline.handler(type: ClientHandshakeHandler.self).get()
-        let session = try await handshakeHandler.authenticated.map {
-            SSHClientSession(channel: channel, inboundChannelHandler: inboundChannelHandler, sshHandler: sshHandler)
-        }.get()
+        let session = try await SSHClientSession.makeSession(
+            on: channel, inboundChannelHandler: inboundChannelHandler, waitForAuthentication: true
+        ).get()
 
         return SSHClient(
             session: session,
@@ -211,11 +212,9 @@ public final class SSHClient {
             )
         }
         
-        let sshHandler = try await channel.pipeline.handler(type: NIOSSHHandler.self).get()
-        let handshakeHandler = try await channel.pipeline.handler(type: ClientHandshakeHandler.self).get()
-        let session = try await handshakeHandler.authenticated.map {
-            SSHClientSession(channel: channel, inboundChannelHandler: inboundChannelHandler, sshHandler: sshHandler)
-        }.get()
+        let session = try await SSHClientSession.makeSession(
+            on: channel, inboundChannelHandler: inboundChannelHandler, waitForAuthentication: true
+        ).get()
 
         return SSHClient(
             session: session,
@@ -247,11 +246,13 @@ public final class SSHClient {
             authenticationMethod: authenticationMethod(),
             inboundChannelHandler: inboundChannelHandler,
             hostKeyValidator: hostKeyValidator,
+            algorithms: algorithms,
             protocolOptions: protocolOptions
         ).get()
         
-        let sshHandler = try await channel.pipeline.handler(type: NIOSSHHandler.self).get()
-        let session = SSHClientSession(channel: channel, inboundChannelHandler: inboundChannelHandler, sshHandler: sshHandler)
+        let session = try await SSHClientSession.makeSession(
+            on: channel, inboundChannelHandler: inboundChannelHandler, waitForAuthentication: false
+        ).get()
         
         return SSHClient(
             session: session,
