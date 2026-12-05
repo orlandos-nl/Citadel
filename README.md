@@ -2,7 +2,19 @@ Citadel is a high level API around [NIOSSH](https://github.com/apple/swift-nio-s
 
 Citadel is in active development by our team or Swift experts. Get in touch with our [Discord Community](https://discord.gg/H6799jh).
 
-Building Citadel requires Swift 6.4 or newer.
+## Build and compatibility
+
+Building Citadel requires a Swift 6.4 or newer toolchain. Citadel targets use Swift 5 language mode. The deployment targets are macOS 14 and iOS 17.
+
+Swift Crypto stays on the 3.x series because the SwiftNIO SSH fork currently requires a version below 4.0.
+
+Run `swift test` for the local test suite. Tests that require an external SSH server also need the `SSH_HOST`, `SSH_PORT`, `SSH_USERNAME`, and `SSH_PASSWORD` environment variables.
+
+### SSH request behavior
+
+- When a server rejects an exec request, the client reports `CitadelError.channelFailure`. A server-side exec delegate that throws before starting the command rejects the request.
+- When a client requests remote port `0`, its forwarding handler is registered for the port assigned by the server. Cancelling the forward uses that assigned port.
+- When opening an SSH session over an existing channel, Citadel honors the supplied algorithms and protocol options.
 
 ## Client Usage
 
