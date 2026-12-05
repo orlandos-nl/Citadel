@@ -1,4 +1,4 @@
-// swift-tools-version:5.9
+// swift-tools-version:6.4
 // The swift-tools-version declares the minimum version of Swift required to build this package.
 
 import PackageDescription
@@ -17,12 +17,12 @@ let package = Package(
     ],
     dependencies: [
         // .package(path: "/Users/joannisorlandos/git/joannis/swift-nio-ssh"),
-        .package(url: "https://github.com/Wellz26/swift-nio-ssh.git", "0.3.4" ..< "0.4.0"),
-        .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
-        .package(url: "https://github.com/apple/swift-log.git", from: "1.0.0"),
-        .package(url: "https://github.com/attaswift/BigInt.git", from: "5.2.0"),
-        .package(url: "https://github.com/apple/swift-crypto.git", from: "3.12.3"),
-        .package(url: "https://github.com/mtynior/ColorizeSwift.git", from: "1.5.0"),
+        .package(url: "https://github.com/Wellz26/swift-nio-ssh.git", "0.4.0" ..< "0.5.0"),
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.105.3"),
+        .package(url: "https://github.com/apple/swift-log.git", from: "1.17.2"),
+        .package(url: "https://github.com/attaswift/BigInt.git", from: "6.0.1"),
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "3.15.1"),
+        .package(url: "https://github.com/mtynior/ColorizeSwift.git", from: "1.7.0"),
     ],
     targets: [
         .target(name: "CCitadelBcrypt"),
@@ -53,5 +53,6 @@ let package = Package(
                 .product(name: "Logging", package: "swift-log"),
             ]
         ),
-    ]
+    ],
+    swiftLanguageModes: [.v5]
 )

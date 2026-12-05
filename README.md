@@ -2,6 +2,8 @@ Citadel is a high level API around [NIOSSH](https://github.com/apple/swift-nio-s
 
 Citadel is in active development by our team or Swift experts. Get in touch with our [Discord Community](https://discord.gg/H6799jh).
 
+Building Citadel requires Swift 6.4 or newer.
+
 ## Client Usage
 
 Citadel's `SSHClient` needs a connection to a SSH server first:
