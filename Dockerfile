@@ -1,7 +1,7 @@
 # ================================
 # Build image
 # ================================
-FROM swift:5.5-focal as build
+FROM swift:6.4-noble AS build
 WORKDIR /build
 
 # First just resolve dependencies.
@@ -17,6 +17,6 @@ COPY . .
 RUN apt-get update -y && apt-get install -y wget
 
 # Compile with optimizations
-RUN swift build --enable-test-discovery -c release
+RUN swift build -c release
 
 CMD ["ls", "-a"]

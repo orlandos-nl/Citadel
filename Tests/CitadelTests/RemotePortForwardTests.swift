@@ -1,10 +1,83 @@
 @testable import Citadel
 import Crypto
 import NIO
-import NIOSSH
+import NIOConcurrencyHelpers
+@preconcurrency import NIOSSH
 import XCTest
 
 final class RemotePortForwardTests: XCTestCase {
+    func testAllocatedPortRoutesChannelsAndIsUsedForCancellation() async throws {
+        struct StopForwarding: Error {}
+
+        final class ForwardingDelegate: RemotePortForwardDelegate {
+            let handler = NIOLockedValueBox<NIOLoopBoundBox<NIOSSHHandler>?>(nil)
+            let cancelledPort = NIOLockedValueBox<Int?>(nil)
+            let port = 12345
+
+            func startListening(
+                host: String, port: Int, handler: NIOSSHHandler, eventLoop: EventLoop, context: SSHContext
+            ) -> EventLoopFuture<Int?> {
+                XCTAssertEqual(port, 0)
+                self.handler.withLockedValue { $0 = NIOLoopBoundBox(handler, eventLoop: eventLoop) }
+                return eventLoop.makeSucceededFuture(self.port)
+            }
+
+            func stopListening(host: String, port: Int, eventLoop: EventLoop, context: SSHContext) -> EventLoopFuture<Void> {
+                cancelledPort.withLockedValue { $0 = port }
+                return eventLoop.makeSucceededVoidFuture()
+            }
+        }
+
+        let authentication = AuthDelegate(supportedAuthenticationMethods: .password) { _, promise in
+            promise.succeed(.success)
+        }
+        let server = try await SSHServer.host(
+            host: "127.0.0.1",
+            port: 0,
+            hostKeys: [NIOSSHPrivateKey(p521Key: .init())],
+            authenticationDelegate: authentication
+        )
+        defer { Task { try? await server.close() } }
+        let forwarding = ForwardingDelegate()
+        server.enableRemotePortForward(withDelegate: forwarding)
+
+        let serverPort = try XCTUnwrap(server.channel.localAddress?.port)
+        let client = try await SSHClient.connect(to: SSHClientSettings(
+            host: "127.0.0.1",
+            port: serverPort,
+            authenticationMethod: { .passwordBased(username: "test", password: "test") },
+            hostKeyValidator: .acceptAnything()
+        ))
+        defer { Task { try? await client.close() } }
+
+        let forwardedPort = NIOLockedValueBox<Int?>(nil)
+        do {
+            try await client.withRemotePortForward(host: "127.0.0.1", port: 0) { forward in
+                XCTAssertEqual(forward.boundPort, forwarding.port)
+                let handler = try XCTUnwrap(forwarding.handler.withLockedValue { $0 })
+                let originator = try SocketAddress(ipAddress: "127.0.0.1", port: 12346)
+                let channel = try await handler.eventLoop.flatSubmit {
+                    let opened = handler.eventLoop.makePromise(of: Channel.self)
+                    handler.value.createChannel(opened, channelType: .forwardedTCPIP(.init(
+                        listeningHost: forward.host,
+                        listeningPort: forward.boundPort,
+                        originatorAddress: originator
+                    )), nil)
+                    return opened.futureResult
+                }.get()
+                try await channel.close()
+                throw StopForwarding()
+            } handleChannel: { channel, info in
+                forwardedPort.withLockedValue { $0 = info.listeningPort }
+                return channel.eventLoop.makeSucceededVoidFuture()
+            }
+            XCTFail("Expected the onOpen error")
+        } catch is StopForwarding {
+            XCTAssertEqual(forwardedPort.withLockedValue { $0 }, forwarding.port)
+            XCTAssertEqual(forwarding.cancelledPort.withLockedValue { $0 }, forwarding.port)
+        }
+    }
+
     /// Test that remote port forward request is sent correctly
     func testRemotePortForwardRequest() async throws {
         // This test requires an SSH server that supports remote port forwarding

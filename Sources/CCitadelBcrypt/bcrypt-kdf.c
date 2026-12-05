@@ -41,8 +41,8 @@
  * wise caller could do; we just do it for you.
  */
 
-#define BCRYPT_WORDS 8
-#define BCRYPT_HASHSIZE (BCRYPT_WORDS * 4)
+#define BCRYPT_PBKDF_WORDS 8
+#define BCRYPT_HASHSIZE (BCRYPT_PBKDF_WORDS * 4)
 
 static void
 bcrypt_hash(uint8_t *sha2pass, uint8_t *sha2salt, uint8_t *out)
@@ -50,7 +50,7 @@ bcrypt_hash(uint8_t *sha2pass, uint8_t *sha2salt, uint8_t *out)
     blf_ctx state;
     uint8_t ciphertext[BCRYPT_HASHSIZE] =
     "OxychromaticBlowfishSwatDynamite";
-    uint32_t cdata[BCRYPT_WORDS];
+    uint32_t cdata[BCRYPT_PBKDF_WORDS];
     int i;
     uint16_t j;
     size_t shalen = SHA512_DIGEST_LENGTH;
@@ -65,13 +65,13 @@ bcrypt_hash(uint8_t *sha2pass, uint8_t *sha2salt, uint8_t *out)
     
     /* encryption */
     j = 0;
-    for (i = 0; i < BCRYPT_WORDS; i++)
+    for (i = 0; i < BCRYPT_PBKDF_WORDS; i++)
             cdata[i] = citadel_Blowfish_stream2word(ciphertext, sizeof(ciphertext), &j);
     for (i = 0; i < 64; i++)
-            citadel_blf_enc(&state, cdata, BCRYPT_WORDS / 2);
+            citadel_blf_enc(&state, cdata, BCRYPT_PBKDF_WORDS / 2);
     
     /* copy out */
-    for (i = 0; i < BCRYPT_WORDS; i++) {
+    for (i = 0; i < BCRYPT_PBKDF_WORDS; i++) {
         out[4 * i + 3] = (cdata[i] >> 24) & 0xff;
         out[4 * i + 2] = (cdata[i] >> 16) & 0xff;
         out[4 * i + 1] = (cdata[i] >> 8) & 0xff;

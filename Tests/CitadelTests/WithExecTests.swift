@@ -1,4 +1,4 @@
-@testable import Citadel
+@preconcurrency @testable import Citadel
 import NIO
 @preconcurrency import NIOSSH
 import XCTest
@@ -71,6 +71,27 @@ final class WithExecTests: XCTestCase {
     }
 
     // MARK: - Tests
+
+    func testExecReportsDelegateStartFailure() async throws {
+        final class Exec: ExecDelegate, Sendable {
+            func setEnvironmentValue(_ value: String, forKey key: String) async throws {}
+
+            func start(command: String, outputHandler: ExecOutputHandler) async throws -> ExecCommandContext {
+                throw CitadelError.unsupported
+            }
+        }
+
+        try await runTest { server, client in
+            server.enableExec(withDelegate: Exec())
+
+            do {
+                _ = try await client.executeCommand("test")
+                XCTFail("Expected the server to reject the exec request")
+            } catch CitadelError.channelFailure {
+                return
+            }
+        }
+    }
 
     /// Server writes known data to stdout; client receives it tagged as `.stdout`.
     func testWithExecReceivesStdout() async throws {

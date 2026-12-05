@@ -320,25 +320,28 @@ public final class SSHServer {
                     option.apply(to: &server)
                 }
                 
-                return channel.pipeline.addHandlers([
-                    NIOSSHHandler(
-                        role: .server(server),
-                        allocator: channel.allocator,
-                        inboundChildChannelInitializer: { childChannel, channelType in
-                            channel.pipeline.handler(type: NIOSSHHandler.self).flatMap { handler in
-                                delegate.initializeSshChildChannel(childChannel, channelType, username: handler.username)
+                return channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers(
+                        NIOSSHHandler(
+                            role: .server(server),
+                            allocator: channel.allocator,
+                            inboundChildChannelInitializer: { childChannel, channelType in
+                                channel.eventLoop.makeCompletedFuture {
+                                    try channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self).username
+                                }.flatMap { username in
+                                    delegate.initializeSshChildChannel(childChannel, channelType, username: username)
+                                }
                             }
-                        }
-                    ),
-                    CloseErrorHandler(logger: logger)
-                ])
+                        ),
+                        CloseErrorHandler(logger: logger)
+                    )
+                }
             }
             .serverChannelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_REUSEADDR), value: 1)
             .serverChannelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_NODELAY), value: 1)
 
-        return try await bootstrap.bind(host: host, port: port).map { channel in
-            SSHServer(channel: channel, logger: logger, delegate: delegate)
-        }.get()
+        let channel = try await bootstrap.bind(host: host, port: port).get()
+        return SSHServer(channel: channel, logger: logger, delegate: delegate)
     }
 }
 

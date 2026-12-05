@@ -37,6 +37,8 @@ final class TTYHandler: ChannelDuplexHandler {
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         switch event {
+        case is ChannelFailureEvent:
+            done.fail(CitadelError.channelFailure)
         case let status as SSHChannelRequestEvent.ExitStatus:
             if status.exitStatus != 0 {
                 done.fail(SSHClient.CommandFailed(exitCode: status.exitStatus))
@@ -103,6 +105,7 @@ extension SSHClient {
     ///
     /// - Throws:
     ///   - `CitadelError.channelCreationFailed` if the channel cannot be created within 15 seconds
+    ///   - `CitadelError.channelFailure` if the server rejects the command
     ///   - `CitadelError.commandOutputTooLarge` if the response exceeds maxResponseSize
     ///   - `SSHClient.CommandFailed` if the command returns a non-zero exit status
     ///   - `TTYSTDError` if there was output to stderr

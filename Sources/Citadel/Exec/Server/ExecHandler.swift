@@ -14,6 +14,7 @@
 
 import Dispatch
 import Foundation
+import Logging
 import NIOCore
 import NIOFoundationCompat
 import NIOPosix
@@ -43,6 +44,7 @@ final class ExecHandler: ChannelDuplexHandler {
     typealias OutboundIn = SSHChannelData
     typealias OutboundOut = SSHChannelData
     
+    private let logger = Logger(label: "nl.orlandos.citadel.exec-server")
     let delegate: ExecDelegate?
     
     init(delegate: ExecDelegate?, username: String?) {
@@ -62,10 +64,16 @@ final class ExecHandler: ChannelDuplexHandler {
     }
     
     func channelInactive(context: ChannelHandlerContext) {
-        Task {
-            try await self.context?.terminate()
-            self.context = nil
-            self.pipeChannel = nil
+        let command = self.context
+        self.context = nil
+        self.pipeChannel?.close(promise: nil)
+        self.pipeChannel = nil
+        Task { [logger] in
+            do {
+                try await command?.terminate()
+            } catch {
+                logger.error("Failed to terminate SSH command: \(error)")
+            }
         }
         context.fireChannelInactive()
     }
@@ -82,13 +90,22 @@ final class ExecHandler: ChannelDuplexHandler {
             }
         case let event as SSHChannelRequestEvent.EnvironmentRequest:
             if let delegate = delegate {
-                Task {
-                    try await delegate.setEnvironmentValue(event.value, forKey: event.name)
+                Task { [logger] in
+                    do {
+                        try await delegate.setEnvironmentValue(event.value, forKey: event.name)
+                    } catch {
+                        logger.error("Failed to set SSH command environment value: \(error)")
+                    }
                 }
             }
         case ChannelEvent.inputClosed:
-            Task {
-                try await self.context?.inputClosed()
+            let command = self.context
+            Task { [logger] in
+                do {
+                    try await command?.inputClosed()
+                } catch {
+                    logger.error("Failed to close SSH command input: \(error)")
+                }
             }
         default:
             context.fireUserInboundEventTriggered(event)
@@ -107,16 +124,14 @@ final class ExecHandler: ChannelDuplexHandler {
         let successPromise = channel.eventLoop.makePromise(of: Int.self)
         let handler = ExecOutputHandler(username: username) { code in
             successPromise.succeed(code)
-        } onFailure: { _ in
-            if event.wantReply {
-                channel.triggerUserOutboundEvent(ChannelFailureEvent()).whenComplete { _ in
-                    channel.close(promise: nil)
-                }
-            } else {
-                channel.close(promise: nil)
-            }
+        } onFailure: { error in
+            successPromise.fail(error)
         }
-        
+
+        channel.closeFuture.whenComplete { _ in
+            successPromise.fail(ChannelError.ioOnClosedChannel)
+        }
+
         let (ours, theirs) = GlueHandler.matchedPair()
         
         // Ok, great, we've sorted stdout and stdin. For stderr we need a different strategy: we just park a thread for this.
@@ -140,22 +155,22 @@ final class ExecHandler: ChannelDuplexHandler {
                 .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
                 .channelInitializer { pipeChannel in
                     pipeChannel.pipeline.addHandlers(SSHInboundChannelDataWrapper(), SSHOutboundChannelDataUnwrapper(), theirs)
-                }.withPipes(
-                    inputDescriptor: dup(handler.stdoutPipe.fileHandleForReading.fileDescriptor),
-                    outputDescriptor: dup(handler.stdinPipe.fileHandleForWriting.fileDescriptor)
+                }.takingOwnershipOfDescriptors(
+                    input: dup(handler.stdoutPipe.fileHandleForReading.fileDescriptor),
+                    output: dup(handler.stdinPipe.fileHandleForWriting.fileDescriptor)
                 )
         }.flatMap { pipeChannel -> EventLoopFuture<Channel> in
+            guard channel.isActive else {
+                pipeChannel.close(promise: nil)
+                return channel.eventLoop.makeFailedFuture(ChannelError.ioOnClosedChannel)
+            }
             self.pipeChannel = pipeChannel
             let start = channel.eventLoop.makePromise(of: Void.self)
             start.completeWithTask {
-                do {
-                    self.context = try await delegate.start(
-                        command: event.command,
-                        outputHandler: handler
-                    )
-                } catch {
-                    try await pipeChannel.close(mode: .all)
-                }
+                self.context = try await delegate.start(
+                    command: event.command,
+                    outputHandler: handler
+                )
             }
             
             return start.futureResult.flatMap {
@@ -173,11 +188,14 @@ final class ExecHandler: ChannelDuplexHandler {
             }
         }.flatMap { code in
             channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ExitStatus(exitStatus: code))
-        }.whenComplete { result in
+        }.whenComplete { [handler] result in
+            handler.stderrPipe.fileHandleForReading.readabilityHandler = nil
             switch result {
             case .success:
                 channel.close(promise: nil)
-            case .failure:
+            case .failure(let error):
+                successPromise.fail(error)
+                self.logger.debug("SSH command failed: \(error)")
                 if event.wantReply {
                     channel.triggerUserOutboundEvent(ChannelFailureEvent()).whenComplete { _ in
                         channel.close(promise: nil)

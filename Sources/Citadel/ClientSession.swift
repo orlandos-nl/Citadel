@@ -47,17 +47,14 @@ final class SSHClientInboundChannelHandler: Sendable {
         case .directTCPIP:
             return channel.eventLoop.makeFailedFuture(CitadelError.unsupported)
         case .forwardedTCPIP(let forwardedTCPIP):
-            return forwardedTCPIPHosts.withLockedValue { hosts in
-                let bound = SSHRemotePortForward(
-                    host: forwardedTCPIP.listeningHost,
-                    boundPort: forwardedTCPIP.listeningPort
-                )
-                guard let host = hosts[bound] else {
-                    return channel.eventLoop.makeFailedFuture(CitadelError.channelCreationFailed)
-                }
-
-                return host(channel, forwardedTCPIP)
+            let bound = SSHRemotePortForward(
+                host: forwardedTCPIP.listeningHost,
+                boundPort: forwardedTCPIP.listeningPort
+            )
+            guard let handler = forwardedTCPIPHosts.withLockedValue({ $0[bound] }) else {
+                return channel.eventLoop.makeFailedFuture(CitadelError.channelCreationFailed)
             }
+            return handler(channel, forwardedTCPIP)
         }
     }
 }
@@ -147,16 +144,15 @@ final class SSHClientSession: Sendable {
         algorithms: SSHAlgorithms = SSHAlgorithms(),
         protocolOptions: Set<SSHProtocolOption> = []
     ) -> EventLoopFuture<Void> {
-        addHandlers(
-            on: channel,
-            inboundChannelHandler: SSHClientInboundChannelHandler(),
-            settings: SSHClientSettings(
-                host: "127.0.0.1",
-                port: 22,
-                authenticationMethod: authenticationMethod,
-                hostKeyValidator: hostKeyValidator
-            )
+        var settings = SSHClientSettings(
+            host: "127.0.0.1",
+            port: 22,
+            authenticationMethod: authenticationMethod,
+            hostKeyValidator: hostKeyValidator
         )
+        settings.algorithms = algorithms
+        settings.protocolOptions = protocolOptions
+        return addHandlers(on: channel, inboundChannelHandler: inboundChannelHandler, settings: settings)
     }
 
     /// Creates a new SSH session on the given channel. This allows you to use an existing channel for the SSH session.
@@ -167,23 +163,25 @@ final class SSHClientSession: Sendable {
         inboundChannelHandler: SSHClientInboundChannelHandler,
         settings: SSHClientSettings
     ) -> EventLoopFuture<Void> {
-        let handshakeHandler = ClientHandshakeHandler(
-            eventLoop: channel.eventLoop,
-            loginTimeout: .seconds(10)
-        )
-        var clientConfiguration = SSHClientConfiguration(
-            userAuthDelegate: settings.authenticationMethod(),
-            serverAuthDelegate: settings.hostKeyValidator
-        )
-        
-        settings.algorithms.apply(to: &clientConfiguration)
-        
-        for option in settings.protocolOptions {
-            option.apply(to: &clientConfiguration)
-        }
-        
-        do {
-            try channel.pipeline.syncOperations.addHandlers(
+        return channel.eventLoop.submit {
+            let handshakeHandler = ClientHandshakeHandler(
+                eventLoop: channel.eventLoop,
+                loginTimeout: .seconds(10)
+            )
+            var clientConfiguration = SSHClientConfiguration(
+                userAuthDelegate: settings.authenticationMethod(),
+                serverAuthDelegate: settings.hostKeyValidator
+            )
+
+            settings.algorithms.apply(to: &clientConfiguration)
+
+            for option in settings.protocolOptions {
+                option.apply(to: &clientConfiguration)
+            }
+
+            let pipeline = channel.pipeline.syncOperations
+            try pipeline.addHandlers(settings.channelHandlers)
+            try pipeline.addHandlers(
                 NIOSSHHandler(
                     role: .client(clientConfiguration),
                     allocator: channel.allocator,
@@ -193,9 +191,6 @@ final class SSHClientSession: Sendable {
                 ),
                 handshakeHandler
             )
-            return channel.eventLoop.makeSucceededVoidFuture()
-        } catch {
-            return channel.eventLoop.makeFailedFuture(error)
         }
     }
 
@@ -206,17 +201,6 @@ final class SSHClientSession: Sendable {
     ) async throws -> SSHClientSession {
         let eventLoop = settings.group.any()
         let inboundChannelHandler = SSHClientInboundChannelHandler()
-        var clientConfiguration = SSHClientConfiguration(
-            userAuthDelegate: settings.authenticationMethod(),
-            serverAuthDelegate: settings.hostKeyValidator
-        )
-        
-        settings.algorithms.apply(to: &clientConfiguration)
-        
-        for option in settings.protocolOptions {
-            option.apply(to: &clientConfiguration)
-        }
-        
         let bootstrap = ClientBootstrap(group: eventLoop).channelInitializer { channel in
             return Self.addHandlers(on: channel, inboundChannelHandler: inboundChannelHandler, settings: settings)
         }
@@ -226,16 +210,30 @@ final class SSHClientSession: Sendable {
         .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_NODELAY), value: 1)
         
         return try await bootstrap.connect(host: settings.host, port: settings.port).flatMap { channel in
-            channel.pipeline.handler(type: ClientHandshakeHandler.self).flatMap { handshakeHandler in
-                handshakeHandler.authenticated
-            }.flatMap {
-                channel.pipeline.handler(type: NIOSSHHandler.self)
-            }.map { sshHandler in
-                SSHClientSession(channel: channel, inboundChannelHandler: inboundChannelHandler, sshHandler: sshHandler)
-            }
+            makeSession(on: channel, inboundChannelHandler: inboundChannelHandler, waitForAuthentication: true)
         }.get()
     }
-    
+
+    static func makeSession(
+        on channel: Channel,
+        inboundChannelHandler: SSHClientInboundChannelHandler,
+        waitForAuthentication: Bool
+    ) -> EventLoopFuture<SSHClientSession> {
+        channel.eventLoop.flatSubmit {
+            let pipeline = channel.pipeline.syncOperations
+            do {
+                let sshHandler = try pipeline.handler(type: NIOSSHHandler.self)
+                let session = SSHClientSession(channel: channel, inboundChannelHandler: inboundChannelHandler, sshHandler: sshHandler)
+                if waitForAuthentication {
+                    return try pipeline.handler(type: ClientHandshakeHandler.self).authenticated.map { session }
+                }
+                return channel.eventLoop.makeSucceededFuture(session)
+            } catch {
+                return channel.eventLoop.makeFailedFuture(error)
+            }
+        }
+    }
+
     /// Creates a new SSH session on a new channel. This will connect to the given host and port.
     /// - Parameters:
     ///  - host: The host to connect to.

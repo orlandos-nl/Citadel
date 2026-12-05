@@ -45,10 +45,8 @@ extension SSHClient {
     /// }
     /// ```
     ///
-    /// - Important: This method will store the handler to process incoming forwarded connections.
-    ///   Only one remote port forward handler can be active at a time. Calling this method multiple
-    ///   times will replace the previous handler. To handle multiple ports, use the handler closure
-    ///   to dispatch based on the `ForwardedTCPIP` information.
+    /// - Important: Each active listener has its own channel handler. When requesting port 0,
+    ///   the handler is registered for the port assigned by the server.
     ///
     /// - Parameters:
     ///   - host: The host address to listen on. Use "0.0.0.0" or "" to listen on all interfaces, "localhost" or "127.0.0.1" for loopback only.
@@ -62,50 +60,64 @@ extension SSHClient {
         onOpen: @escaping @Sendable (SSHRemotePortForward) async throws -> Void,
         handleChannel: @escaping @Sendable (Channel, SSHChannelType.ForwardedTCPIP) -> EventLoopFuture<Void>
     ) async throws {
-        let result = session.inboundChannelHandler.registerForwardedTCPIP(
-            host: host,
-            port: port,
-            handler: handleChannel
-        )
-
-        switch result {
-        case .success:
-            ()
-        case .alreadyRegistered:
+        guard (0...65535).contains(port) else {
             throw SSHClientError.channelCreationFailed
         }
 
-        defer { session.inboundChannelHandler.unregisterForwardedTCPIP(host: host, port: port) }
+        let session = self.session
+        let eventLoop = session.channel.eventLoop
+        let inboundHandler = session.inboundChannelHandler
+        let logger = self.logger
 
-        let response = try await eventLoop.flatSubmit {
-            let responsePromise = self.eventLoop.makePromise(of: GlobalRequest.TCPForwardingResponse?.self)
-            self.logger.debug("Sending TCP forwarding request", metadata: ["host": "\(host)", "port": "\(port)"])
-            self.session.sshHandler.value.sendTCPForwardingRequest(
+        if port != 0, inboundHandler.registerForwardedTCPIP(host: host, port: port, handler: handleChannel) != .success {
+            throw SSHClientError.channelCreationFailed
+        }
+        defer {
+            if port != 0 {
+                inboundHandler.unregisterForwardedTCPIP(host: host, port: port)
+            }
+        }
+
+        let boundPort = try await eventLoop.flatSubmit {
+            let responsePromise = eventLoop.makePromise(of: GlobalRequest.TCPForwardingResponse?.self)
+            let registeredPort = responsePromise.futureResult.flatMapThrowing { response -> Int in
+                guard let response else {
+                    throw SSHClientError.channelCreationFailed
+                }
+                guard port == 0 else { return port }
+
+                guard let assignedPort = response.boundPort, (1...65535).contains(assignedPort),
+                      inboundHandler.registerForwardedTCPIP(host: host, port: assignedPort, handler: handleChannel) == .success else {
+                    throw SSHClientError.channelCreationFailed
+                }
+                return assignedPort
+            }
+            logger.debug("Sending TCP forwarding request", metadata: ["host": "\(host)", "port": "\(port)"])
+            session.sshHandler.value.sendTCPForwardingRequest(
                 .listen(host: host, port: port),
                 promise: responsePromise
             )
-            return responsePromise.futureResult
+            return registeredPort
         }.get()
 
-        guard let response = response else {
-            logger.error("No response from server for TCP forwarding request")
-            throw SSHClientError.channelCreationFailed
+        defer {
+            if port == 0 {
+                inboundHandler.unregisterForwardedTCPIP(host: host, port: boundPort)
+            }
         }
+        logger.info("Server accepted port forward", metadata: ["bound_port": "\(boundPort)"])
 
-        logger.info("Server accepted port forward", metadata: ["bound_port": "\(response.boundPort ?? port)"])
-
-        // Sleep until cancelled
         do {
-            try await onOpen(SSHRemotePortForward(host: host, boundPort: response.boundPort ?? port))
+            try await onOpen(SSHRemotePortForward(host: host, boundPort: boundPort))
             while !Task.isCancelled {
                 try await Task.sleep(for: .seconds(100_000))
             }
-
-            try await sendTCPIPForwardingCancellationRequest(host: host, port: port)
         } catch {
-            try await sendTCPIPForwardingCancellationRequest(host: host, port: port)
+            try? await sendTCPIPForwardingCancellationRequest(host: host, port: boundPort, session: session)
             throw error
         }
+
+        try await sendTCPIPForwardingCancellationRequest(host: host, port: boundPort, session: session)
     }
 
     /// Cancels a previously established remote port forward.
@@ -119,9 +131,11 @@ extension SSHClient {
     /// - Throws: If the server rejects the cancellation request or if the request fails.
     private func sendTCPIPForwardingCancellationRequest(
         host: String,
-        port: Int
+        port: Int,
+        session: SSHClientSession
     ) async throws {
-        return try await eventLoop.flatSubmit { [eventLoop, sshHandler = self.session.sshHandler] in
+        let eventLoop = session.channel.eventLoop
+        return try await eventLoop.flatSubmit { [sshHandler = session.sshHandler] in
             let responsePromise = eventLoop.makePromise(of: GlobalRequest.TCPForwardingResponse?.self)
 
             sshHandler.value.sendTCPForwardingRequest(
@@ -168,8 +182,8 @@ extension SSHClient {
     public func withRemotePortForward<Inbound: Sendable, Outbound: Sendable>(
         host: String,
         port: Int,
-        inboundType: Inbound.Type = ByteBuffer.self,
-        outboundType: Outbound.Type = ByteBuffer.self,
+        inboundType: Inbound.Type = Inbound.self,
+        outboundType: Outbound.Type = Outbound.self,
         configure: @escaping @Sendable (Channel) -> EventLoopFuture<Void> = { $0.eventLoop.makeSucceededVoidFuture() },
         onOpen: @escaping @Sendable (SSHRemotePortForward) async throws -> Void = { _ in },
         onAccept: @escaping @Sendable (NIOAsyncChannel<Inbound, Outbound>) async throws -> Void
@@ -220,6 +234,24 @@ extension SSHClient {
 
             try await group.next()
         }
+    }
+
+    public func withRemotePortForward(
+        host: String,
+        port: Int,
+        configure: @escaping @Sendable (Channel) -> EventLoopFuture<Void> = { $0.eventLoop.makeSucceededVoidFuture() },
+        onOpen: @escaping @Sendable (SSHRemotePortForward) async throws -> Void = { _ in },
+        onAccept: @escaping @Sendable (NIOAsyncChannel<ByteBuffer, ByteBuffer>) async throws -> Void
+    ) async throws {
+        try await withRemotePortForward(
+            host: host,
+            port: port,
+            inboundType: ByteBuffer.self,
+            outboundType: ByteBuffer.self,
+            configure: configure,
+            onOpen: onOpen,
+            onAccept: onAccept
+        )
     }
 
     /// Establishes a remote port forward and forwards connections to a local service.
