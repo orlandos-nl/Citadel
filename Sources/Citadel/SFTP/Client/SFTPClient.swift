@@ -519,7 +519,6 @@ extension SSHClient {
         try await eventLoop.flatSubmit { [eventLoop, sshHandler = session.sshHandler] in
             let createChannel = eventLoop.makePromise(of: Channel.self)
             let createClient = eventLoop.makePromise(of: SFTPClient.self)
-            let timeoutCheck = eventLoop.makePromise(of: Void.self)
             
             sshHandler.value.createChannel(createChannel) { channel, _ in
                 SFTPClient.setupChannelHanders(channel: channel, logger: logger)
@@ -528,17 +527,18 @@ extension SSHClient {
                     }
             }
             
-            timeoutCheck.futureResult.whenFailure { _ in
+            // Covers every step up to the server's version message.
+            let timeout = eventLoop.scheduleTask(in: .seconds(15)) {
                 logger.warning("SFTP subsystem request or initialize message received no reply after 15 seconds. Likely the result of opening too many SFTPClient handles.")
-            }
-            
-            eventLoop.scheduleTask(in: .seconds(15)) {
-                timeoutCheck.fail(SFTPError.missingResponse)
                 createChannel.fail(SFTPError.missingResponse)
+                createClient.futureResult.whenSuccess { client in
+                    client.responses.sftpVersion.fail(SFTPError.missingResponse)
+                    client.channel.close(promise: nil)
+                }
                 createClient.fail(SFTPError.missingResponse)
             }
             
-            return createChannel.futureResult.flatMap { channel in
+            let opened = createChannel.futureResult.flatMap { channel in
                 let openSubsystem = eventLoop.makePromise(of: Void.self)
 
                 logger.debug("SFTP requesting subsystem")
@@ -555,15 +555,17 @@ extension SSHClient {
                 logger.debug("SFTP subsystem request completed")
                 return createClient.futureResult
             }.flatMap { (client: SFTPClient) in
-                timeoutCheck.succeed(())
-                
                 let initializeMessage = SFTPMessage.initialize(.init(version: .v3))
                 
                 logger.debug("SFTP start with version \(SFTPProtocolVersion.v3)")
                 logger.trace("SFTP OUT: \(initializeMessage.debugDescription)")
                 //logger.trace("SFTP OUT: \(initializeMessage.debugRawBytesRepresentation)")
 
-                return client.channel.writeAndFlush(initializeMessage).flatMap {
+                // A refusal can close the channel before this write completes.
+                // The version promise carries the reason, so report that one.
+                return client.channel.writeAndFlush(initializeMessage).flatMapError { _ in
+                    eventLoop.makeSucceededVoidFuture()
+                }.flatMap {
                     return client.responses.sftpVersion.futureResult
                 }.flatMapThrowing { serverVersion in
                     guard serverVersion.version >= .v3 else {
@@ -575,6 +577,14 @@ extension SSHClient {
                     return client
                 }
             }
+            
+            opened.whenComplete { _ in
+                timeout.cancel()
+                // No effect once the client exists.
+                createClient.fail(SFTPError.connectionClosed)
+            }
+            
+            return opened
         }.get()
     }
 }
