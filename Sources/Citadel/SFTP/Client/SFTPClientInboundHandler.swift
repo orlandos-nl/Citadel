@@ -48,4 +48,15 @@ final class SFTPClientInboundHandler: ChannelInboundHandler {
             context.fireErrorCaught(SFTPError.invalidResponse)
         }
     }
+
+    /// A server without SFTP answers the subsystem request with a failure and
+    /// may leave the channel open, so no version message ever follows.
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if event is ChannelFailureEvent, !responses.isInitialized {
+            logger.debug("SFTP subsystem request refused by the server")
+            responses.sftpVersion.fail(CitadelError.channelFailure)
+            context.close(promise: nil)
+        }
+        context.fireUserInboundEventTriggered(event)
+    }
 }
