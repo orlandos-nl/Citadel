@@ -37,6 +37,7 @@ enum SFTPRequest: CustomDebugStringConvertible, Sendable {
     case rename(SFTPMessage.Rename)
     case fsetstat(SFTPMessage.FileSetStat)
     case setstat(SFTPMessage.SetStat)
+    case extended(SFTPMessage.Extended)
 
     var requestId: UInt32 {
         get {
@@ -70,6 +71,8 @@ enum SFTPRequest: CustomDebugStringConvertible, Sendable {
             case .fsetstat(let message):
                 return message.requestId
             case .setstat(let message):
+                return message.requestId
+            case .extended(let message):
                 return message.requestId
             }
         }
@@ -107,6 +110,8 @@ enum SFTPRequest: CustomDebugStringConvertible, Sendable {
             return .fsetstat(message)
         case .setstat(let message):
             return .setstat(message)
+        case .extended(let message):
+            return .extended(message)
         }
     }
     
@@ -127,6 +132,7 @@ enum SFTPRequest: CustomDebugStringConvertible, Sendable {
         case .rename(let message): return message.debugDescription
         case .fsetstat(let message): return message.debugDescription
         case .setstat(let message): return message.debugDescription
+        case .extended(let message): return message.debugDescription
         }
     }
 }
@@ -140,6 +146,7 @@ enum SFTPResponse: Sendable {
     case attributes(SFTPMessage.Attributes)
     case fsetstat(SFTPMessage.FileSetStat)
     case setstat(SFTPMessage.SetStat)
+    case extendedReply(SFTPMessage.ExtendedReply)
     
     var requestId: UInt32 {
         get {
@@ -159,6 +166,8 @@ enum SFTPResponse: Sendable {
             case .fsetstat(let message):
                 return message.requestId
             case .setstat(let message):
+                return message.requestId
+            case .extendedReply(let message):
                 return message.requestId
             }
         }
@@ -182,6 +191,8 @@ enum SFTPResponse: Sendable {
             return .fsetstat(message)
         case .setstat(let message):
             return .setstat(message)
+        case .extendedReply(let message):
+            return .extendedReply(message)
         }
     }
     
@@ -203,7 +214,9 @@ enum SFTPResponse: Sendable {
             self = .fsetstat(message)
         case .setstat(let message):
             self = .setstat(message)
-        case .realpath, .openFile, .fstat, .closeFile, .read, .write, .initialize, .version, .stat, .lstat, .rmdir, .opendir, .readdir, .remove, .symlink, .readlink, .rename:
+        case .extendedReply(let message):
+            self = .extendedReply(message)
+        case .realpath, .openFile, .fstat, .closeFile, .read, .write, .initialize, .version, .stat, .lstat, .rmdir, .opendir, .readdir, .remove, .symlink, .readlink, .rename, .extended:
             return nil
         }
     }
@@ -218,6 +231,7 @@ enum SFTPResponse: Sendable {
         case .attributes(let message): return message.debugDescription
         case .fsetstat(let message): return message.debugDescription
         case .setstat(let message): return message.debugDescription
+        case .extendedReply(let message): return message.debugDescription
         }
     }
 }
@@ -518,6 +532,37 @@ public enum SFTPMessage: Sendable {
     
     /// Client.
     ///
+    /// Generic SSH_FXP_EXTENDED request. Currently used for the OpenSSH
+    /// `statvfs@openssh.com` extension, whose payload is a single path string.
+    public struct Extended: SFTPMessageContent, Sendable {
+        public static let id = SFTPMessageType.extended
+        
+        public let requestId: UInt32
+        public let name: String
+        public let path: String
+        
+        public var debugDescription: String { "{\(self.requestId)}('\(self.name)', '\(self.path)')" }
+        
+        fileprivate var debugVariantWithoutLargeData: Self { self }
+    }
+    
+    /// Server.
+    ///
+    /// Generic SSH_FXP_EXTENDED_REPLY response. The payload bytes are kept raw
+    /// so each extension can interpret them (statvfs reads 11 uint64 values).
+    public struct ExtendedReply: SFTPMessageContent, Sendable {
+        public static let id = SFTPMessageType.extendedReply
+        
+        public let requestId: UInt32
+        public internal(set) var data: ByteBuffer
+        
+        public var debugDescription: String { "{\(self.requestId)(\(self.data.readableBytes) bytes)" }
+        
+        fileprivate var debugVariantWithoutLargeData: Self { self }
+    }
+    
+    /// Client.
+    ///
     /// Starts SFTP session and indicates client version.
     /// Response is `version`.
     case initialize(Initialize)
@@ -583,6 +628,8 @@ public enum SFTPMessage: Sendable {
     case attributes(Attributes)
     case readdir(ReadDir)
     case rename(Rename)
+    case extended(Extended)
+    case extendedReply(ExtendedReply)
     
     public var messageType: SFTPMessageType {
         switch self {
@@ -611,7 +658,9 @@ public enum SFTPMessage: Sendable {
                 .setstat(let message as SFTPMessageContent),
                 .symlink(let message as SFTPMessageContent),
                 .readlink(let message as SFTPMessageContent),
-                .rename(let message as SFTPMessageContent):
+                .rename(let message as SFTPMessageContent),
+                .extended(let message as SFTPMessageContent),
+                .extendedReply(let message as SFTPMessageContent):
             return message.id
         }
     }
@@ -643,7 +692,9 @@ public enum SFTPMessage: Sendable {
                 .setstat(let message as SFTPMessageContent),
                 .symlink(let message as SFTPMessageContent),
                 .readlink(let message as SFTPMessageContent),
-                .rename(let message as SFTPMessageContent):
+                .rename(let message as SFTPMessageContent),
+                .extended(let message as SFTPMessageContent),
+                .extendedReply(let message as SFTPMessageContent):
             return "\(message.id)\(message.debugDescription)"
         }
     }
@@ -675,6 +726,8 @@ public enum SFTPMessage: Sendable {
         case .symlink(let message): return Self.symlink(message.debugVariantWithoutLargeData)
         case .readlink(let message): return Self.readlink(message.debugVariantWithoutLargeData)
         case .rename(let message): return Self.rename(message.debugVariantWithoutLargeData)
+        case .extended(let message): return Self.extended(message.debugVariantWithoutLargeData)
+        case .extendedReply(let message): return Self.extendedReply(message.debugVariantWithoutLargeData)
         }
     }
     
@@ -684,5 +737,80 @@ public enum SFTPMessage: Sendable {
         var buffer = ByteBufferAllocator().buffer(capacity: 256)
         try! SFTPMessageSerializer().encode(data: self.debugVariantWithoutLargeData, out: &buffer)
         return buffer.readableBytesView.map { "0\(String($0, radix: 16))".suffix(2) }.joined(separator: " ")
+    }
+}
+
+// MARK: - StatVFS (OpenSSH statvfs@openssh.com extension)
+
+/// Filesystem statistics reported by the OpenSSH `statvfs@openssh.com`
+/// SFTP extension (draft-ietf-secsh-filexfer-extensions).
+public struct SFTPStatVFS: Sendable {
+    public let blockSize: UInt64
+    public let fragmentSize: UInt64
+    public let blocks: UInt64
+    public let blocksFree: UInt64
+    public let blocksAvailable: UInt64
+    public let files: UInt64
+    public let filesFree: UInt64
+    public let filesAvailable: UInt64
+    public let filesystemID: UInt64
+    public let mountFlags: UInt64
+    public let maxNameLength: UInt64
+
+    /// Bytes available to unprivileged users (bavail * frsize).
+    public var freeBytes: UInt64 {
+        Self.multiply(blocksAvailable, unitSize)
+    }
+
+    /// Total filesystem size in bytes (blocks * frsize).
+    public var totalBytes: UInt64 {
+        Self.multiply(blocks, unitSize)
+    }
+
+    private var unitSize: UInt64 {
+        fragmentSize > 0 ? fragmentSize : blockSize
+    }
+
+    private static func multiply(_ blocks: UInt64, _ unit: UInt64) -> UInt64 {
+        let (value, overflow) = blocks.multipliedReportingOverflow(by: unit)
+        return overflow ? UInt64.max : value
+    }
+
+    /// Parses the 11 uint64 fields from an extended-reply payload.
+    /// OpenSSH sends the fields raw; some servers wrap them in an SSH string,
+    /// which is detected and unwrapped here.
+    public init(buffer: ByteBuffer) throws {
+        var buffer = buffer
+        if buffer.readableBytes >= 4,
+           let wrappedLength = buffer.getInteger(at: buffer.readerIndex, as: UInt32.self),
+           Int(wrappedLength) == buffer.readableBytes - 4 {
+            buffer.moveReaderIndex(forwardBy: 4)
+        }
+        guard buffer.readableBytes >= 88,
+              let blockSize = buffer.readInteger(as: UInt64.self),
+              let fragmentSize = buffer.readInteger(as: UInt64.self),
+              let blocks = buffer.readInteger(as: UInt64.self),
+              let blocksFree = buffer.readInteger(as: UInt64.self),
+              let blocksAvailable = buffer.readInteger(as: UInt64.self),
+              let files = buffer.readInteger(as: UInt64.self),
+              let filesFree = buffer.readInteger(as: UInt64.self),
+              let filesAvailable = buffer.readInteger(as: UInt64.self),
+              let filesystemID = buffer.readInteger(as: UInt64.self),
+              let mountFlags = buffer.readInteger(as: UInt64.self),
+              let maxNameLength = buffer.readInteger(as: UInt64.self)
+        else {
+            throw SFTPError.invalidPayload(type: .extendedReply)
+        }
+        self.blockSize = blockSize
+        self.fragmentSize = fragmentSize
+        self.blocks = blocks
+        self.blocksFree = blocksFree
+        self.blocksAvailable = blocksAvailable
+        self.files = files
+        self.filesFree = filesFree
+        self.filesAvailable = filesAvailable
+        self.filesystemID = filesystemID
+        self.mountFlags = mountFlags
+        self.maxNameLength = maxNameLength
     }
 }

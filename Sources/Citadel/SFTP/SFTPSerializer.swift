@@ -130,7 +130,16 @@ final class SFTPMessageSerializer: MessageToByteEncoder {
             out.writeInteger(rename.requestId)
             out.writeSSHString(rename.oldPath)
             out.writeSSHString(rename.newPath)
-            out.writeInteger(rename.flags)
+            // The client negotiates SFTP v3, whose RENAME packet ends after newPath.
+        case .extended(let extended):
+            out.writeInteger(SFTPMessage.Extended.id.rawValue)
+            out.writeInteger(extended.requestId)
+            out.writeSSHString(extended.name)
+            out.writeSSHString(extended.path)
+        case .extendedReply(var extendedReply):
+            out.writeInteger(SFTPMessage.ExtendedReply.id.rawValue)
+            out.writeInteger(extendedReply.requestId)
+            out.writeBuffer(&extendedReply.data)
         }
         
         let length = out.writerIndex - lengthIndex - 4
