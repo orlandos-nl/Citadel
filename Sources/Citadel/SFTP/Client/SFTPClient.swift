@@ -169,31 +169,39 @@ public final class SFTPClient: Sendable {
             throw SFTPError.invalidResponse
         }
         
-        var names = [SFTPMessage.Name]()
-        var response = try await sendRequest(
-            .readdir(
-                .init(
-                    requestId: self.allocateRequestId(),
-                    handle: handle.handle
-                )
-            )
-        )
-        
-        while case .name(let name) = response {
-            names.append(name)
-            response = try await sendRequest(
-                .readdir(
-                    .init(
-                        requestId: self.allocateRequestId(),
-                        handle: handle.handle
-                    )
-                )
-            )
+        let names: [SFTPMessage.Name]
+        do {
+            names = try await readDirectory(handle.handle)
+        } catch {
+            try? await closeDirectory(handle.handle)
+            throw error
         }
-        
+        try await closeDirectory(handle.handle)
         return names
     }
-    
+
+    private func readDirectory(_ handle: ByteBuffer) async throws -> [SFTPMessage.Name] {
+        var names = [SFTPMessage.Name]()
+        while true {
+            let response = try await sendRequest(.readdir(.init(requestId: allocateRequestId(), handle: handle)))
+            switch response {
+            case .name(let name):
+                names.append(name)
+            case .status(let status) where status.errorCode == .eof:
+                return names
+            default:
+                throw SFTPError.invalidResponse
+            }
+        }
+    }
+
+    private func closeDirectory(_ handle: ByteBuffer) async throws {
+        let response = try await sendRequest(.closeFile(.init(requestId: allocateRequestId(), handle: handle)))
+        guard case .status(let status) = response, status.errorCode == .ok else {
+            throw SFTPError.invalidResponse
+        }
+    }
+
     /// Get the attributes of a file on the SFTP server.
     ///
     /// - Parameter filePath: Path to the file
@@ -399,7 +407,6 @@ public final class SFTPClient: Sendable {
     /// - Parameters:
     ///   - oldPath: Current path of the file
     ///   - newPath: Desired new path
-    ///   - flags: Optional flags affecting the rename operation
     /// - Throws: SFTPError if rename fails
     ///
     /// ## Example
@@ -411,8 +418,7 @@ public final class SFTPClient: Sendable {
     /// ```
     public func rename(
         at oldPath: String,
-        to newPath: String,
-        flags: UInt32 = 0
+        to newPath: String
     ) async throws {
         self.logger.info("SFTP requesting rename file at '\(oldPath)' to '\(newPath)'")
 
@@ -420,7 +426,7 @@ public final class SFTPClient: Sendable {
             requestId: allocateRequestId(),
             oldPath: oldPath,
             newPath: newPath,
-            flags: flags
+            flags: 0
         )))
 
         self.logger.debug("SFTP renamed file at \(oldPath) to \(newPath)")
