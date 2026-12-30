@@ -454,6 +454,29 @@ public final class SFTPClient: Sendable {
         return realpath.path
     }
 
+    /// Query filesystem statistics using the OpenSSH `statvfs@openssh.com` extension.
+    ///
+    /// - Parameter path: Any path on the filesystem to query (typically the remote root).
+    /// - Returns: Block counts and sizes; multiply by `fragmentSize` for bytes.
+    /// - Throws: SFTPError if the server does not support the extension or the reply is malformed.
+    public func statVFS(atPath path: String) async throws -> SFTPStatVFS {
+        let response = try await sendRequest(.extended(.init(
+            requestId: allocateRequestId(),
+            name: "statvfs@openssh.com",
+            path: path
+        )))
+
+        switch response {
+        case .extendedReply(let reply):
+            return try SFTPStatVFS(buffer: reply.data)
+        case .status(let status):
+            throw SFTPError.errorStatus(status)
+        default:
+            self.logger.warning("SFTP server returned bad response to statvfs request, this is a protocol error")
+            throw SFTPError.invalidResponse
+        }
+    }
+
 }
 
 extension SSHClient {

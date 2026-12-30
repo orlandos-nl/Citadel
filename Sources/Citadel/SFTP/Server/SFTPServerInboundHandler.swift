@@ -580,7 +580,20 @@ final class SFTPServerInboundHandler: ChannelInboundHandler {
             readlink(command: command, context: context)
         case .rename(let command):
             rename(command: command, context: context)
-        case .version, .handle, .status, .data, .attributes, .name:
+        case .extended(let command):
+            // Extended requests (e.g. statvfs@openssh.com) are not implemented
+            // by this server; answer with SSH_FX_OP_UNSUPPORTED.
+            context.channel.writeAndFlush(
+                SFTPMessage.status(
+                    SFTPMessage.Status(
+                        requestId: command.requestId,
+                        errorCode: .unsupportedOperation,
+                        message: "Extended operation '\(command.name)' is not supported",
+                        languageTag: "EN"
+                    )
+                )
+            )
+        case .extendedReply, .version, .handle, .status, .data, .attributes, .name:
             // Client cannot send these messages
             context.channel.triggerUserOutboundEvent(ChannelFailureEvent()).whenComplete { _ in
                 context.channel.close(promise: nil)

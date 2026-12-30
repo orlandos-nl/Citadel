@@ -422,8 +422,33 @@ struct SFTPMessageParser: ByteToMessageDecoder {
                     targetPath: targetPath
                 )
             )
-        case .extended, .extendedReply:
-            throw SFTPError.invalidPayload(type: type)
+        case .extended:
+            guard
+                let requestId = payload.readInteger(as: UInt32.self),
+                let name = payload.readSSHString(),
+                let path = payload.readSSHString()
+            else {
+                throw SFTPError.invalidPayload(type: type)
+            }
+
+            message = .extended(
+                .init(
+                    requestId: requestId,
+                    name: name,
+                    path: path
+                )
+            )
+        case .extendedReply:
+            guard let requestId = payload.readInteger(as: UInt32.self) else {
+                throw SFTPError.invalidPayload(type: type)
+            }
+
+            message = .extendedReply(
+                .init(
+                    requestId: requestId,
+                    data: payload
+                )
+            )
         }
         
         context.fireChannelRead(wrapInboundOut(message))
